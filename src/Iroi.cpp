@@ -126,8 +126,9 @@ struct IroiVCV : Module {
 
     Iroi_1_0_0Patch *patch = nullptr;
     static constexpr int kBlockSize = 32;
-    AudioBuffer *bufferIn = nullptr;
-    AudioBuffer *bufferOut = nullptr;
+    // The patch ramps its parameters over patchState->blockSize (BLOCKSIZE) samples,
+    // so process() must begin and end a block every BLOCKSIZE frames
+    static_assert(kBlockSize == BLOCKSIZE, "kBlockSize must match the patch's block size");
     int bufferIndex = 0;
 
     dsp::BooleanTrigger shiftButtonTrigger;
@@ -335,15 +336,10 @@ struct IroiVCV : Module {
         fast_pow_set_table(fast_pow_table, fast_pow_table_size);
 
         patch = new Iroi_1_0_0Patch();
-
-        bufferIn = AudioBuffer::create(2, kBlockSize);
-        bufferOut = AudioBuffer::create(2, kBlockSize);
     }
 
     ~IroiVCV() {
         delete patch;
-        AudioBuffer::destroy(bufferIn);
-        AudioBuffer::destroy(bufferOut);
     }
 
     void onAdd(const AddEvent &e) override {
@@ -725,7 +721,7 @@ struct IroiVCV : Module {
     }
 
     void process(const ProcessArgs &args) override {
-        if (!patch || !bufferIn || !bufferOut) {
+        if (!patch) {
             return;
         }
 
