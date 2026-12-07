@@ -126,8 +126,9 @@ struct IroiVCV : Module {
 
     Iroi_1_0_0Patch *patch = nullptr;
     static constexpr int kBlockSize = 32;
-    AudioBuffer *bufferIn = nullptr;
-    AudioBuffer *bufferOut = nullptr;
+    // The patch ramps its parameters over patchState->blockSize (BLOCKSIZE) samples,
+    // so process() must begin and end a block every BLOCKSIZE frames
+    static_assert(kBlockSize == BLOCKSIZE, "kBlockSize must match the patch's block size");
     int bufferIndex = 0;
 
     dsp::BooleanTrigger shiftButtonTrigger;
@@ -335,15 +336,10 @@ struct IroiVCV : Module {
         fast_pow_set_table(fast_pow_table, fast_pow_table_size);
 
         patch = new Iroi_1_0_0Patch();
-
-        bufferIn = AudioBuffer::create(2, kBlockSize);
-        bufferOut = AudioBuffer::create(2, kBlockSize);
     }
 
     ~IroiVCV() {
         delete patch;
-        AudioBuffer::destroy(bufferIn);
-        AudioBuffer::destroy(bufferOut);
     }
 
     void onAdd(const AddEvent &e) override {
@@ -361,6 +357,7 @@ struct IroiVCV : Module {
         // this destroys and recreates the patch, so only do it if the sample rate has actually changed
         if (newSampleRate != oldSampleRate) {
             patch->updateSampleRateBlockSize(APP->engine->getSampleRate(), BLOCKSIZE);
+            bufferIndex = 0;
         }
     }
 
@@ -724,7 +721,7 @@ struct IroiVCV : Module {
     }
 
     void process(const ProcessArgs &args) override {
-        if (!patch || !bufferIn || !bufferOut) {
+        if (!patch) {
             return;
         }
 
@@ -754,34 +751,31 @@ struct IroiVCV : Module {
             editMode = EDIT_MODE_NORMAL;
         }
 
-        if (bufferIndex == kBlockSize) {
+        // The control work runs on the first frame of each block
+        if (bufferIndex == 0) {
             updateSlewedParams(args.sampleTime * kBlockSize);
             updatePatchParameters(patchCtrls, patchCvs, ui);
-
-            bufferOut->copyFrom(*bufferIn);
-            patch->processAudio(*bufferOut);
-            bufferIndex = 0;
-
-            updateLights(args, patchCtrls, patchState, ui);
+            patch->beginBlock();
         }
 
-        bufferIn->getSamples(LEFT_CHANNEL)[bufferIndex] = inputs[LEFT_INPUT].getVoltageSum() / 5.f;
-        if (inputs[RIGHT_INPUT].isConnected()) {
-            bufferIn->getSamples(RIGHT_CHANNEL)[bufferIndex] = inputs[RIGHT_INPUT].getVoltageSum() / 5.f;
-        } else {
-            bufferIn->getSamples(RIGHT_CHANNEL)[bufferIndex] = bufferIn->getSamples(LEFT_CHANNEL)[bufferIndex];
-        }
+        float left = inputs[LEFT_INPUT].getVoltageSum() / 5.f;
+        float right = inputs[RIGHT_INPUT].isConnected() ? inputs[RIGHT_INPUT].getVoltageSum() / 5.f : left;
+
+        patch->processSample(left, right);
 
         if (outputs[RIGHT_OUTPUT].isConnected()) {
-            outputs[LEFT_OUTPUT].setVoltage(5.f * bufferOut->getSamples(LEFT_CHANNEL)[bufferIndex]);
-            outputs[RIGHT_OUTPUT].setVoltage(5.f * bufferOut->getSamples(RIGHT_CHANNEL)[bufferIndex]);
+            outputs[LEFT_OUTPUT].setVoltage(5.f * left);
+            outputs[RIGHT_OUTPUT].setVoltage(5.f * right);
         } else {
-            float out =
-                2.5f * (bufferOut->getSamples(LEFT_CHANNEL)[bufferIndex] + bufferOut->getSamples(RIGHT_CHANNEL)[bufferIndex]);
-            outputs[LEFT_OUTPUT].setVoltage(out);
+            outputs[LEFT_OUTPUT].setVoltage(2.5f * (left + right));
         }
 
-        bufferIndex++;
+        // The lights are updated on the last frame of each block
+        if (++bufferIndex == kBlockSize) {
+            patch->endBlock();
+            updateLights(args, patchCtrls, patchState, ui);
+            bufferIndex = 0;
+        }
     }
 
     json_t *dataToJson() override {
